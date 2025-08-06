@@ -1,45 +1,64 @@
 version: "3.8"
 
 services:
+  # PostgreSQL 데이터베이스
   postgres:
     image: postgres:15-alpine
+    container_name: ar_furniture_postgres
     environment:
       POSTGRES_DB: ar_furniture
       POSTGRES_USER: aruser
       POSTGRES_PASSWORD: arpass123
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --locale=C"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql
     ports:
-      - "5432:5432"
+      - "5434:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U aruser -d ar_furniture"]
       interval: 10s
       timeout: 5s
       retries: 5
+    restart: unless-stopped
+    networks:
+      - ar_furniture_network
 
+  # Redis 캐시 서버
   redis:
     image: redis:7-alpine
+    container_name: ar_furniture_redis
+    command: redis-server --appendonly yes --requirepass redis123
+    environment:
+      - REDIS_PASSWORD=redis123
     volumes:
       - redis_data:/data
     ports:
-      - "6379:6379"
+      - "6381:6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "redis-cli", "--no-auth-warning", "-a", "redis123", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
+    restart: unless-stopped
+    networks:
+      - ar_furniture_network
 
+  # FastAPI 백엔드 서버
   api:
     build:
       context: .
       dockerfile: Dockerfile
+    container_name: ar_furniture_api
     environment:
       - DATABASE_URL=postgresql://aruser:arpass123@postgres:5432/ar_furniture
-      - REDIS_URL=redis://redis:6379
-      - JWT_SECRET_KEY=your-super-secret-jwt-key-change-this
+      - REDIS_URL=redis://:redis123@redis:6379
+      - JWT_SECRET_KEY=your-super-secret-jwt-key-change-this-in-production
       - DEBUG=true
       - ENVIRONMENT=development
+      - CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+      - MAX_UPLOAD_SIZE=50MB
+      - UPLOAD_PATH=/app/uploads
     ports:
       - "8000:8000"
     depends_on:
@@ -50,9 +69,38 @@ services:
     volumes:
       - ./app:/app/app:ro
       - uploads_data:/app/uploads
+      - model_cache:/app/cache
     restart: unless-stopped
+    networks:
+      - ar_furniture_network
+
+  # Nginx 리버스 프록시 (선택사항)
+  nginx:
+    image: nginx:alpine
+    container_name: ar_furniture_nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+      - uploads_data:/var/www/uploads:ro
+    depends_on:
+      - api
+    restart: unless-stopped
+    networks:
+      - ar_furniture_network
 
 volumes:
   postgres_data:
+    driver: local
   redis_data:
+    driver: local
   uploads_data:
+    driver: local
+  model_cache:
+    driver: local
+
+networks:
+  ar_furniture_network:
+    driver: bridge
